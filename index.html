@@ -56,7 +56,7 @@ h3 { font-size: 12px; text-transform: uppercase; letter-spacing: .08em; color: v
 .stack { display: grid; gap: 14px; }
 .row { display: flex; gap: 10px; flex-wrap: wrap; align-items: end; }
 .row > * { flex: 1 1 120px; min-width: 0; }
-label.f { display: grid; gap: 4px; font-size: 13px; color: var(--muted); font-weight: 500; }
+label.f, div.f { display: grid; gap: 4px; font-size: 13px; color: var(--muted); font-weight: 500; }
 input, select, textarea { font: inherit; font-size: 16px; color: var(--ink); background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: 10px 11px; width: 100%; min-height: 44px; }
 input:focus-visible, select:focus-visible, textarea:focus-visible, button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 textarea { min-height: 70px; resize: vertical; }
@@ -251,7 +251,7 @@ function freshDraft() {
   const acc = sortedBy(S.accounts, "order");
   return {
     number: nextInvoiceNumber(date), date, dueDays: S.biz.dueDays ?? 14, customerId: "",
-    items: [newItem()], discountPct: 0, ppnPct: "", shipping: 0,
+    items: [newItem()], discountPct: 0, discountType: "pct", discountAmount: 0, ppnPct: "", shipping: 0,
     acc1: acc[0]?.id || "", acc2: acc[1]?.id || "", note: "", editingId: null, status: "Belum Lunas",
   };
 }
@@ -261,7 +261,8 @@ function loadDraftLocal() { try { const v = JSON.parse(localStorage.getItem("gf-
 function calc(d) {
   const lines = d.items.map((it) => (Number(it.qty) || 0) * (Number(it.price) || 0));
   const subtotal = lines.reduce((a, b) => a + b, 0);
-  const discount = Math.round(subtotal * (Number(d.discountPct) || 0) / 100);
+  // Discount is either a percentage or a fixed rupiah amount (never more than the subtotal).
+  const discount = d.discountType === "rp" ? Math.min(subtotal, Math.round(Number(d.discountAmount) || 0)) : Math.round(subtotal * (Number(d.discountPct) || 0) / 100);
   const ppn = Math.round((subtotal - discount) * (Number(d.ppnPct) || 0) / 100);
   // Shipping is a flat amount added after PPN (PPN applies to the goods only).
   const shipping = Math.round(Number(d.shipping) || 0);
@@ -502,8 +503,13 @@ function viewBuat() {
 
     <section class="card">
       <h3>Ringkasan</h3>
+      <div class="f">Diskon
+        <div class="seg">${[["pct", "Persen (%)"], ["rp", "Nominal (Rp)"]].map(([k, l]) => `<button type="button" class="sm" data-act="setDiscType" data-k="${k}" aria-pressed="${(d.discountType || "pct") === k}">${l}</button>`).join("")}</div>
+        ${d.discountType === "rp"
+          ? `<input id="fDisc" class="num" inputmode="numeric" aria-label="Diskon dalam rupiah" placeholder="mis. 50.000" value="${Number(d.discountAmount) ? Number(d.discountAmount).toLocaleString("id-ID") : ""}">`
+          : `<input id="fDisc" class="num" inputmode="decimal" aria-label="Diskon dalam persen" placeholder="mis. 10" value="${Number(d.discountPct) ? esc(d.discountPct) : ""}">`}
+      </div>
       <div class="row">
-        <label class="f">Diskon (%)<input id="fDisc" class="num" inputmode="decimal" placeholder="0" value="${Number(d.discountPct) ? esc(d.discountPct) : ""}"></label>
         <label class="f">PPN (%)<input id="fPpn" class="num" inputmode="decimal" placeholder="Kosong = tanpa PPN" value="${Number(d.ppnPct) ? esc(d.ppnPct) : ""}"></label>
       </div>
       <label class="f">Ongkos kirim (Rp)<input id="fShip" class="num" inputmode="numeric" placeholder="Kosong = tanpa ongkos kirim" value="${Number(d.shipping) ? Number(d.shipping).toLocaleString("id-ID") : ""}"></label>
@@ -570,7 +576,7 @@ function updateTotals() {
   const d = S.draft; const c = calc(d);
   const t = $("#totals"); if (!t) return;
   t.innerHTML = `<div><span>Subtotal</span><span>${rp(c.subtotal)}</span></div>
-    ${c.discount ? `<div><span>Diskon ${esc(d.discountPct)}%</span><span>− ${rp(c.discount)}</span></div>` : ""}
+    ${c.discount ? `<div><span>Diskon${d.discountType === "rp" ? "" : " " + esc(d.discountPct) + "%"}</span><span>− ${rp(c.discount)}</span></div>` : ""}
     ${Number(d.ppnPct) ? `<div><span>PPN ${esc(d.ppnPct)}%</span><span>${rp(c.ppn)}</span></div>` : ""}
     ${c.shipping ? `<div><span>Ongkos kirim</span><span>${rp(c.shipping)}</span></div>` : ""}
     <div class="grand"><span>Total</span><span>${rp(c.total)}</span></div>`;
@@ -1059,7 +1065,8 @@ function invoiceFromDraft() {
     number: d.number.trim(), date: d.date, due: addDays(d.date, d.dueDays),
     customerId: d.customerId, customer: { name: cust.name || "", address: cust.address || "", phone: cust.phone || "", email: cust.email || "", code: cust.code || "" },
     items: d.items.filter((it) => it.desc.trim() && Number(it.qty) > 0).map((it) => ({ desc: it.desc.trim(), detail: (it.detail || "").trim(), unit: it.unit || "", qty: Number(it.qty), price: Number(it.price) || 0, productId: it.productId || "" })),
-    discountPct: Number(d.discountPct) || 0, ppnPct: Number(d.ppnPct) || 0,
+    discountType: d.discountType === "rp" ? "rp" : "pct", discountAmount: d.discountType === "rp" ? c.discount : 0,
+    discountPct: d.discountType === "rp" ? 0 : Number(d.discountPct) || 0, ppnPct: Number(d.ppnPct) || 0,
     subtotal: c.subtotal, discount: c.discount, ppn: c.ppn, shipping: c.shipping, total: c.total,
     accounts: accs, note: d.note || "", status: d.status === "Lunas" ? "Lunas" : "Belum Lunas",
   };
@@ -1132,7 +1139,7 @@ function buildPdf(inv) {
 
   // totals (right)
   const rows = [["Subtotal", rp(inv.subtotal)]];
-  if (inv.discount) rows.push([`Diskon ${inv.discountPct}%`, "- " + rp(inv.discount)]);
+  if (inv.discount) rows.push([inv.discountType === "rp" ? "Diskon" : `Diskon ${inv.discountPct}%`, "- " + rp(inv.discount)]);
   if (inv.ppnPct) rows.push([`PPN ${inv.ppnPct}%`, rp(inv.ppn)]);
   if (Number(inv.shipping)) rows.push(["Ongkos kirim", rp(inv.shipping)]);
   doc.setFontSize(9.5);
@@ -1404,6 +1411,7 @@ document.addEventListener("click", async (e) => {
     case "kasDel": S.confirmDelete = id; render(); break;
     case "kasDelYes": await go(async () => { await remove("cash", id); S.confirmDelete = null; render(); }); break;
     case "kasExport": kasExport(); break;
+    case "setDiscType": d.discountType = b.dataset.k; saveDraftLocal(); render(); $("#fDisc")?.focus(); break;
     case "setStatus": d.status = b.dataset.k; saveDraftLocal(); render(); break;
     case "closeSaved": S.lastSaved = null; render(); break;
     case "pdf": { const r = S.invoices.find((x) => x.id === id); if (r) await savePdf(r, "share"); break; }
@@ -1423,7 +1431,7 @@ document.addEventListener("click", async (e) => {
         date: act === "editInv" ? r.date : todayISO(),
         dueDays: Math.max(0, Math.round((new Date(r.due) - new Date(r.date)) / 864e5)) || S.biz.dueDays,
         customerId: S.customers.some((c) => c.id === r.customerId) ? r.customerId : "",
-        items: (r.items || []).map((it) => ({ ...it })), discountPct: r.discountPct || 0, ppnPct: act === "editInv" ? (r.ppnPct || "") : "", shipping: Number(r.shipping) || 0,
+        items: (r.items || []).map((it) => ({ ...it })), discountPct: r.discountPct || 0, discountType: r.discountType === "rp" ? "rp" : "pct", discountAmount: Number(r.discountAmount) || 0, ppnPct: act === "editInv" ? (r.ppnPct || "") : "", shipping: Number(r.shipping) || 0,
         acc1: findAcc(r.accounts?.[0]), acc2: findAcc(r.accounts?.[1]), note: r.note || "",
         status: act === "editInv" ? (r.status || "Belum Lunas") : "Belum Lunas",
         editingId: act === "editInv" ? r.id : null,
@@ -1450,7 +1458,7 @@ document.addEventListener("input", (e) => {
   }
   else if (t.id === "fNumber") { d.number = t.value; S.numberTouched = true; }
   else if (t.id === "fDue") { d.dueDays = num(t.value); $("#dueText").textContent = tglID(addDays(d.date, d.dueDays)); }
-  else if (t.id === "fDisc") d.discountPct = t.value.replace(",", ".");
+  else if (t.id === "fDisc") { if (d.discountType === "rp") d.discountAmount = num(t.value); else d.discountPct = t.value.replace(",", "."); }
   else if (t.id === "fShip") d.shipping = num(t.value);
   else if (t.id === "fPpn") { d.ppnPct = t.value.replace(",", "."); d.ppnTouched = true; }
   else if (t.id === "fNote") d.note = t.value;
@@ -1463,6 +1471,7 @@ document.addEventListener("change", (e) => {
   if (t.id === "xlsFile" && t.files && t.files[0]) { readExcel(t.files[0]); t.value = ""; return; }
   if (t.id === "dPeriod") { S.dashPeriod = t.value; render(); return; }
   if (t.id === "kPeriod") { S.kasPeriod = t.value; render(); return; }
+  if (t.id === "fDisc" && S.draft.discountType === "rp") { const n = num(t.value); t.value = n ? n.toLocaleString("id-ID") : ""; return; }
   if (t.id === "fShip") { const n = num(t.value); t.value = n ? n.toLocaleString("id-ID") : ""; return; }
   if (t.id === "kAmount") { const n = num(t.value); t.value = n ? n.toLocaleString("id-ID") : ""; return; }
   if (S.view !== "buat") return;
