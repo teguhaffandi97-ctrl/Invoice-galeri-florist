@@ -1358,13 +1358,16 @@ document.addEventListener("click", async (e) => {
     case "saveCustomer": {
       const f = $("#custForm"); const name = $("#cName").value.trim();
       if (!name) { toast("Isi nama pelanggan dulu."); $("#cName").focus(); return; }
-      const cid = f.dataset.id || uid(); const old = S.customers.find((c) => c.id === cid) || {};
+      const cid = f.dataset.id || S.pendingCust || (S.pendingCust = uid()); const old = S.customers.find((c) => c.id === cid) || {};
       const data = { code: $("#cCode").value.trim() || nextCode(S.customers, "CUST-"), name, address: $("#cAddr").value.trim(), phone: $("#cPhone").value.trim(), email: $("#cEmail").value.trim(), createdAt: old.createdAt || new Date().toISOString() };
-      await go(async () => { await put("customers", cid, data);
+      await go(async () => {
+        try { await put("customers", cid, data); }
+        catch (e) { if (!(await landedAnyway(() => S.customers.some((c) => c.id === cid)))) throw e; }
+        S.pendingCust = null;
         if (f.dataset.mode === "inline") { d.customerId = cid; saveDraftLocal(); } else S.editing = null;
         toast("Pelanggan tersimpan."); render(); });
       break; }
-    case "newCustomer": S.editing = { kind: "customer", id: null }; render(); $("#cName")?.focus(); break;
+    case "newCustomer": S.pendingCust = null; S.editing = { kind: "customer", id: null }; render(); $("#cName")?.focus(); break;
     case "editCustomer": S.editing = { kind: "customer", id }; render(); window.scrollTo(0, 0); break;
     case "cancelEdit": S.editing = null; render(); break;
     case "invFor": S.draft = freshDraft(); S.numberTouched = false; S.draft.customerId = id; saveDraftLocal(); S.view = "buat"; render(); window.scrollTo(0, 0); break;
@@ -1399,7 +1402,7 @@ document.addEventListener("click", async (e) => {
     case "dateToday": d.date = todayISO(); d.dateTouched = false; if (!S.numberTouched && !d.editingId) d.number = nextInvoiceNumber(d.date); saveDraftLocal(); render(); break;
     case "dashExport": dashExport(); break;
     case "pickCust": d.customerId = id; saveDraftLocal(); render(); toast("Pelanggan dipilih: " + (S.customers.find((c) => c.id === id)?.name || "")); break;
-    case "newCustFromSearch": { const q = $("#custSearch").value.trim(); d.customerId = "__new"; saveDraftLocal(); render(); const n = $("#cName"); if (n) { n.value = q; n.focus(); } break; }
+    case "newCustFromSearch": { S.pendingCust = null; const q = $("#custSearch").value.trim(); d.customerId = "__new"; saveDraftLocal(); render(); const n = $("#cName"); if (n) { n.value = q; n.focus(); } break; }
     case "goProduk": S.view = "produk"; S.editing = null; render(); window.scrollTo(0, 0); break;
     case "goLainnya": case "goKas": S.view = act === "goKas" ? "kas" : "lainnya"; S.editing = null; render(); window.scrollTo(0, 0); break;
     case "kasNew": S.editing = { kind: "cash", id: null, type: b.dataset.k }; render(); $("#kAmount")?.focus(); break;
@@ -1488,7 +1491,7 @@ document.addEventListener("change", (e) => {
   if (t.dataset.f === "price") { t.value = d.items[+t.dataset.i].price ? Number(d.items[+t.dataset.i].price).toLocaleString("id-ID") : ""; return; }
   if (t.id === "fDate") { d.date = t.value || todayISO(); d.dateTouched = d.date !== todayISO(); if (!S.numberTouched && !d.editingId) d.number = nextInvoiceNumber(d.date); saveDraftLocal(); render(); return; }
   if (t.id === "fDueDate") { if (t.value) d.dueDays = Math.max(0, Math.round((new Date(t.value + "T00:00:00") - new Date(d.date + "T00:00:00")) / 864e5)); saveDraftLocal(); render(); return; }
-  if (t.id === "fCustomer") { d.customerId = t.value; saveDraftLocal(); render(); if (t.value === "__new") $("#cName")?.focus(); return; }
+  if (t.id === "fCustomer") { if (t.value === "__new") S.pendingCust = null; d.customerId = t.value; saveDraftLocal(); render(); if (t.value === "__new") $("#cName")?.focus(); return; }
   if (t.id === "fAcc1") { d.acc1 = t.value; d.accTouched = true; saveDraftLocal(); return; }
   if (t.id === "fAcc2") { d.acc2 = t.value; d.accTouched = true; saveDraftLocal(); return; }
 });
@@ -1501,21 +1504,33 @@ $("#btnSavePdf").addEventListener("click", async () => {
   finally { btn.disabled = false; btn.classList.remove("busy"); updateTotals(); }
 });
 
+// After a failed reply, re-read the sheet: the write may have gone through even though the answer was lost.
+async function landedAnyway(check) {
+  for (let i = 0; i < 300 && S.syncing; i++) await new Promise((r) => setTimeout(r, 200));
+  if (check()) return true;
+  await pull(true);
+  return check();
+}
+
 async function saveInvoice(btn) {
   const d = S.draft;
   if (!d.customerId || d.customerId === "__new") { toast("Pilih atau simpan pelanggan dulu."); $("#fCustomer")?.focus(); return; }
   const inv = invoiceFromDraft();
   if (!inv.number) { toast("Isi nomor invoice."); return; }
   if (!inv.items.length) { toast("Tambahkan minimal satu item dengan deskripsi dan qty."); return; }
-  const dup = S.invoices.find((x) => x.number === inv.number && x.id !== d.editingId);
+  // One id per draft, kept across retries: if Google saved the invoice but the reply never reached
+  // the phone, saving again updates that same row instead of tripping the duplicate-number check.
+  if (!d.editingId && !d.pendingId) { d.pendingId = uid(); saveDraftLocal(); }
+  const id = d.editingId || d.pendingId;
+  const dup = S.invoices.find((x) => x.number === inv.number && x.id !== id);
   if (dup) { toast(`Nomor ${inv.number} sudah dipakai. Ganti nomor invoice.`); $("#fNumber")?.focus(); return; }
   btn.disabled = true; btn.classList.add("busy"); btn.textContent = "Menyimpan…";
   toast("Menyimpan ke Google Sheets…");
-  const id = d.editingId || uid();
   const old = S.invoices.find((x) => x.id === id);
   const paidAt = inv.status === "Lunas" ? (old?.status === "Lunas" && old.paidAt) || new Date().toISOString() : "";
   const rec = { ...inv, paidAt, createdAt: old?.createdAt || new Date().toISOString(), updatedAt: new Date().toISOString() };
-  const ok = await put("invoices", id, rec).then(() => true, () => false);
+  let ok = await put("invoices", id, rec).then(() => true, () => false);
+  if (!ok) ok = await landedAnyway(() => S.invoices.some((x) => x.id === id && x.number === rec.number));
   if (ok) {
     S.lastSaved = id;
     S.draft = freshDraft(); S.numberTouched = false; S.draft.number = nextInvoiceNumber(S.draft.date); saveDraftLocal();
