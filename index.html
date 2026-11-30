@@ -67,6 +67,7 @@ button.ghost { background: transparent; border-color: transparent; color: var(--
 button.danger { color: var(--danger); border-color: var(--danger-soft); background: var(--danger-soft); }
 button.sm { min-height: 36px; padding: 6px 10px; font-size: 14px; }
 button:disabled { opacity: .55; cursor: default; }
+button.busy { opacity: .8; }
 .muted { color: var(--muted); }
 .small { font-size: 13px; }
 .item { border: 1px solid var(--line); border-radius: 10px; padding: 10px; display: grid; gap: 8px; }
@@ -278,8 +279,10 @@ S.online = false; S.syncing = false; S.lastSync = null; S.installEvt = null;
 
 async function api(payload) {
   let res;
-  try { res = await fetch(S.cfg.url, { method: "POST", headers: { "Content-Type": "text/plain;charset=utf-8" }, body: JSON.stringify({ ...payload, key: S.cfg.key }) }); }
-  catch { const e = new Error("network"); e.code = "network"; throw e; }
+  const ctl = new AbortController(), timer = setTimeout(() => ctl.abort(), 60000);
+  try { res = await fetch(S.cfg.url, { method: "POST", headers: { "Content-Type": "text/plain;charset=utf-8" }, body: JSON.stringify({ ...payload, key: S.cfg.key }), signal: ctl.signal }); }
+  catch (x) { clearTimeout(timer); const e = new Error(x && x.name === "AbortError" ? "Google Sheets tidak merespons dalam 60 detik" : "network"); e.code = x && x.name === "AbortError" ? "timeout" : "network"; throw e; }
+  clearTimeout(timer);
   const body = await res.text();
   let j; try { j = JSON.parse(body); } catch {
     // Google answers with an HTML page when the script itself fails (syntax error, timeout, old deployment).
@@ -345,6 +348,7 @@ function writeFailed(e) {
   if (e && e.code === "unauthorized") toast("Kode akses ditolak — perubahan tidak tersimpan.");
   else if (e && /unknown collection/.test(e.message || "")) { S.cashSupported = false; toast("Google Sheets perlu diperbarui untuk menyimpan kas. Tempel Code.gs terbaru lalu Deploy versi baru."); }
   else if (e && e.code === "network") toast("Gagal menyimpan: tidak ada koneksi internet. Coba lagi.");
+  else if (e && e.code === "timeout") toast("Gagal menyimpan: Google Sheets tidak merespons dalam 60 detik. Tunggu sebentar lalu coba lagi.");
   else toast("Gagal menyimpan ke Google Sheets. Alasan: " + ((e && e.message) || "tidak diketahui") + ". Foto pesan ini dan kirim ke Claude.");
   pull(true);
 }
@@ -1062,9 +1066,9 @@ function invoiceFromDraft() {
   const cust = S.customers.find((x) => x.id === d.customerId) || {};
   const accs = [d.acc1, d.acc2].filter(Boolean).filter((v, i, a) => a.indexOf(v) === i).map((id) => S.accounts.find((a) => a.id === id)).filter(Boolean).map((a) => ({ bank: a.bank, number: a.number, holder: a.holder }));
   return {
-    number: d.number.trim(), date: d.date, due: addDays(d.date, d.dueDays),
+    number: String(d.number || "").trim(), date: d.date, due: addDays(d.date, d.dueDays),
     customerId: d.customerId, customer: { name: cust.name || "", address: cust.address || "", phone: cust.phone || "", email: cust.email || "", code: cust.code || "" },
-    items: d.items.filter((it) => it.desc.trim() && Number(it.qty) > 0).map((it) => ({ desc: it.desc.trim(), detail: (it.detail || "").trim(), unit: it.unit || "", qty: Number(it.qty), price: Number(it.price) || 0, productId: it.productId || "" })),
+    items: d.items.filter((it) => String(it.desc || "").trim() && Number(it.qty) > 0).map((it) => ({ desc: String(it.desc).trim(), detail: String(it.detail || "").trim(), unit: it.unit || "", qty: Number(it.qty), price: Number(it.price) || 0, productId: it.productId || "" })),
     discountType: d.discountType === "rp" ? "rp" : "pct", discountAmount: d.discountType === "rp" ? c.discount : 0,
     discountPct: d.discountType === "rp" ? 0 : Number(d.discountPct) || 0, ppnPct: Number(d.ppnPct) || 0,
     subtotal: c.subtotal, discount: c.discount, ppn: c.ppn, shipping: c.shipping, total: c.total,
@@ -1490,6 +1494,14 @@ document.addEventListener("change", (e) => {
 });
 
 $("#btnSavePdf").addEventListener("click", async () => {
+  const btn = $("#btnSavePdf");
+  if (btn.disabled) return;
+  try { await saveInvoice(btn); }
+  catch (e) { toast("Invoice belum tersimpan. Kesalahan: " + ((e && e.message) || e) + ". Foto pesan ini dan kirim ke Claude."); }
+  finally { btn.disabled = false; btn.classList.remove("busy"); updateTotals(); }
+});
+
+async function saveInvoice(btn) {
   const d = S.draft;
   if (!d.customerId || d.customerId === "__new") { toast("Pilih atau simpan pelanggan dulu."); $("#fCustomer")?.focus(); return; }
   const inv = invoiceFromDraft();
@@ -1497,7 +1509,8 @@ $("#btnSavePdf").addEventListener("click", async () => {
   if (!inv.items.length) { toast("Tambahkan minimal satu item dengan deskripsi dan qty."); return; }
   const dup = S.invoices.find((x) => x.number === inv.number && x.id !== d.editingId);
   if (dup) { toast(`Nomor ${inv.number} sudah dipakai. Ganti nomor invoice.`); $("#fNumber")?.focus(); return; }
-  const btn = $("#btnSavePdf"); btn.disabled = true;
+  btn.disabled = true; btn.classList.add("busy"); btn.textContent = "Menyimpan…";
+  toast("Menyimpan ke Google Sheets…");
   const id = d.editingId || uid();
   const old = S.invoices.find((x) => x.id === id);
   const paidAt = inv.status === "Lunas" ? (old?.status === "Lunas" && old.paidAt) || new Date().toISOString() : "";
@@ -1508,8 +1521,7 @@ $("#btnSavePdf").addEventListener("click", async () => {
     S.draft = freshDraft(); S.numberTouched = false; S.draft.number = nextInvoiceNumber(S.draft.date); saveDraftLocal();
     render(); window.scrollTo(0, 0); toast(`${rec.number} tersimpan. Unduh atau kirim PDF-nya di atas.`);
   }
-  btn.disabled = false; updateTotals();
-});
+}
 
 /* ---------- boot ---------- */
 window.addEventListener("beforeinstallprompt", (e) => { e.preventDefault(); S.installEvt = e; softRender(); });
