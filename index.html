@@ -916,9 +916,24 @@ function dashExport() {
 }
 
 /* ---------- Kas (uang masuk & keluar) ---------- */
+// Kategori uang keluar, dikelompokkan. Kelompok terakhir dicatat sebagai uang keluar
+// tetapi tidak dihitung sebagai biaya usaha di Rekap Bulanan (tidak mengurangi laba).
+const KAS_GROUPS = {
+  Keluar: [
+    ["Bahan & produksi", ["Bunga segar", "Bunga artificial & daun", "Styrofoam & bahan rangkai", "Papan, rangka & kaki papan", "Cetak / printing & stiker huruf", "Upah perangkai"]],
+    ["Pengiriman & kendaraan", ["Bensin / BBM", "Parkir", "Tol", "Ongkos kirim / sewa mobil / ojek", "Servis & perawatan kendaraan"]],
+    ["Karyawan", ["Gaji karyawan", "Uang makan & lembur", "Bonus / THR"]],
+    ["Tempat & utilitas", ["Sewa tempat / gudang", "Listrik", "Air", "Internet & pulsa"]],
+    ["Bank & administrasi", ["Biaya transfer bank", "Biaya admin bulanan bank", "Biaya QRIS / e-wallet", "Alat tulis & cetak", "Pajak", "Retribusi & perizinan"]],
+    ["Pemasaran", ["Iklan online", "Promosi & brosur", "Komisi / fee pemesan"]],
+    ["Peralatan & perawatan", ["Pembelian peralatan", "Perbaikan & perawatan"]],
+    ["Lain-lain", ["Konsumsi & jamuan", "Sumbangan / sosial", "Refund / kompensasi pelanggan", "Lainnya"]],
+    ["Di luar biaya usaha", ["Ambil pribadi pemilik (prive)", "Cicilan pokok pinjaman"]],
+  ],
+};
 const KAS_CAT = {
   Masuk: ["Penjualan tanpa invoice", "Uang muka / DP", "Modal", "Lainnya"],
-  Keluar: ["Upah perangkai", "Bunga & bahan", "Gaji karyawan", "Transport & pengiriman", "Sewa tempat", "Listrik, air & internet", "Peralatan", "Pajak", "Lainnya"],
+  Keluar: KAS_GROUPS.Keluar.flatMap((g) => g[1]),
 };
 const localDate = (iso) => { const d = new Date(iso); return isNaN(d) ? "" : new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 10); };
 function cashEntries() {
@@ -971,11 +986,15 @@ function kasForm(c) {
       <label class="f">Tanggal<input id="kDate" type="date" value="${esc(c.date || todayISO())}"></label>
       <label class="f">Jumlah (Rp)<input id="kAmount" class="num" inputmode="numeric" placeholder="0" value="${c.amount ? Number(c.amount).toLocaleString("id-ID") : ""}"></label>
     </div>
-    <label class="f">Kategori<select id="kCat">${cats.map((x) => `<option ${x === (custom ? "Lainnya" : c.category) ? "selected" : ""}>${esc(x)}</option>`).join("")}</select></label>
+    <label class="f">Kategori<select id="kCat">${(() => {
+      const o = (x) => `<option ${x === c.category ? "selected" : ""}>${esc(x)}</option>`;
+      const old = custom ? `<optgroup label="Kategori lama"><option selected>${esc(c.category)}</option></optgroup>` : "";
+      return old + (KAS_GROUPS[type] ? KAS_GROUPS[type].map(([g, xs]) => `<optgroup label="${esc(g)}">${xs.map(o).join("")}</optgroup>`).join("") : cats.map(o).join(""));
+    })()}</select></label>
     ${type === "Keluar" ? `<label class="f">Nama perangkai<input id="kArranger" list="arrangerList" value="${esc(c.arranger || "")}" placeholder="Ketik nama perangkai (boleh kosong)"></label>
     <datalist id="arrangerList">${names.map((n) => `<option value="${esc(n)}"></option>`).join("")}</datalist>` : ""}
     <label class="f">${type === "Keluar" ? "Transfer dari" : "Diterima di"}<select id="kMethod">${(methods.includes(method) ? methods : [method, ...methods]).map((m) => `<option ${m === method ? "selected" : ""}>${esc(m)}</option>`).join("")}</select></label>
-    <label class="f">Keterangan<input id="kNote" value="${esc(c.note || "")}" placeholder="${type === "Masuk" ? "mis. Jual buket di toko" : "mis. Beli mawar 5 ikat di pasar"}"></label>
+    <label class="f">Keterangan<input id="kNote" value="${esc(c.note || "")}" placeholder="${type === "Masuk" ? "mis. Jual buket di toko" : "mis. Parkir antar papan ke Hotel Claro / biaya transfer BCA ke BRI"}"></label>
     <div class="row"><button type="button" class="primary" data-act="kasSave">Simpan</button><button type="button" data-act="cancelEdit">Batal</button></div>
   </section>`;
 }
