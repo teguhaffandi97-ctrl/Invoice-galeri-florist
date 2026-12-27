@@ -793,6 +793,31 @@ function dashData() {
     products: [...prod.values()].sort((a, b) => b.total - a.total), customers: [...cust.values()].sort((a, b) => b.total - a.total) };
 }
 
+// Laba rugi: same rules as the "Rekap Bulanan" tab in Google Sheets.
+// Pendapatan = invoice Lunas menurut tanggal invoice; penyusutan = tarif × total invoice papan (selain styrofoam).
+const DEPRECIATION_RATE = 0.02;
+function labaData(P) {
+  const sum = (a, f) => a.reduce((t, x) => t + (Number(f(x)) || 0), 0);
+  const inv = S.invoices.filter((r) => r.date && P.test(r));
+  const pendapatan = sum(inv.filter(paid), (r) => r.total);
+  const cash = S.cash.filter((c) => c.date && P.test(c));
+  const masukLain = sum(cash.filter((c) => c.type === "Masuk"), (c) => c.amount);
+  const keluar = cash.filter((c) => c.type === "Keluar");
+  const groups = KAS_GROUPS.Keluar.map(([name, cats]) => ({ name, cats: cats.map((c) => ({ name: c, total: sum(keluar.filter((x) => x.category === c), (x) => x.amount) })).filter((c) => c.total) }));
+  const known = new Set(KAS_CAT.Keluar);
+  const lama = keluar.filter((x) => !known.has(x.category));
+  if (lama.length) groups.splice(groups.length - 1, 0, { name: "Kategori lama", cats: [...new Set(lama.map((x) => x.category || "Tanpa kategori"))].map((c) => ({ name: c, total: sum(lama.filter((x) => (x.category || "Tanpa kategori") === c), (x) => x.amount) })) });
+  groups.forEach((g) => { g.total = sum(g.cats, (c) => c.total); });
+  const nonOp = groups.find((g) => g.name === "Di luar biaya usaha");
+  const prive = nonOp ? nonOp.total : 0;
+  const biaya = sum(keluar, (x) => x.amount) - prive;
+  const papan = inv.filter((r) => !/st.*foam/i.test((r.items || []).map((it) => it.desc).join(" ")));
+  const penyusutan = Math.round(DEPRECIATION_RATE * sum(papan, (r) => r.total));
+  const masuk = pendapatan + masukLain, laba = masuk - biaya - penyusutan;
+  return { pendapatan, masukLain, masuk, biaya, penyusutan, laba, margin: masuk ? laba / masuk : 0, prive, sisaKas: masuk - biaya - prive,
+    groups: groups.filter((g) => g.total && g !== nonOp).sort((a, b) => b.total - a.total) };
+}
+
 function niceMax(v) { if (v <= 0) return 1e6; const e = Math.pow(10, Math.floor(Math.log10(v))); for (const m of [1, 1.5, 2, 2.5, 3, 4, 5, 6, 8, 10]) if (m * e >= v) return m * e; return 10 * e; }
 
 function monthChart(months, width) {
@@ -845,10 +870,20 @@ function viewDashboard() {
       <div class="kpi"><span class="k">Belum dibayar</span><span class="v num">${rp(D.piutang)}</span><span class="d">${unpaidN} invoice</span></div>
       <div class="kpi"><span class="k">Jumlah invoice</span><span class="v num">${D.rows.length}</span><span class="d">${D.customers.length} pelanggan</span></div>
       <div class="kpi"><span class="k">Rata-rata per invoice</span><span class="v num">${rp(D.rows.length ? D.omzet / D.rows.length : 0)}</span><span class="d">nilai pesanan</span></div>
+      ${(() => { const L = labaData(D.P); return `<div class="kpi"><span class="k">Laba bersih</span><span class="v num">${L.laba < 0 ? "− " : ""}${rp(Math.abs(L.laba))}</span><span class="d">margin ${(L.margin * 100).toLocaleString("id-ID", { maximumFractionDigits: 1 })}%</span></div>`; })()}
     </div>
-    ${(() => { const keep = S.kasPeriod; S.kasPeriod = S.dashPeriod || "this"; const K = kasData(); S.kasPeriod = keep; return `<section class="card">
-      <h3>Arus kas · ${esc(K.P.label)}</h3>
-      <div class="totals num"><div><span>Uang masuk</span><span>${rp(K.masuk)}</span></div><div><span>Uang keluar</span><span>− ${rp(K.keluar)}</span></div><div class="grand"><span>Saldo</span><span>${K.saldo < 0 ? "− " : ""}${rp(Math.abs(K.saldo))}</span></div></div>
+    ${(() => { const L = labaData(D.P), maxG = Math.max(1, ...L.groups.map((g) => g.total)), neg = (v) => (v < 0 ? "− " : "") + rp(Math.abs(v)); return `<section class="card">
+      <h3>Laba rugi · ${esc(D.P.label)}</h3>
+      <div class="totals num">
+        <div><span>Pendapatan invoice lunas</span><span>${rp(L.pendapatan)}</span></div>
+        ${L.masukLain ? `<div><span>Uang masuk lain</span><span>${rp(L.masukLain)}</span></div>` : ""}
+        <div><span>Biaya usaha</span><span>− ${rp(L.biaya)}</span></div>
+        <div><span>Penyusutan papan (${DEPRECIATION_RATE * 100}%)</span><span>− ${rp(L.penyusutan)}</span></div>
+        <div class="grand"><span>Laba bersih</span><span>${neg(L.laba)}</span></div>
+      </div>
+      <div class="small muted">Margin laba <b>${(L.margin * 100).toLocaleString("id-ID", { maximumFractionDigits: 1 })}%</b>${L.prive ? ` · Prive & cicilan ${rp(L.prive)}` : ""} · Sisa kas <b class="num">${neg(L.sisaKas)}</b></div>
+      ${L.groups.length ? `<h3 style="margin-top:6px">Biaya per kelompok</h3>${L.groups.map((g) => `<details class="hbar"><summary style="list-style:none;cursor:pointer"><div class="name">${esc(g.name)}</div><div class="row2"><div class="track"><div class="fill" style="width:${Math.max(1, (g.total / maxG) * 100)}%;background:var(--s2)"></div></div><span class="val num"><b>${rp(g.total)}</b>${L.masuk ? ` · ${Math.round((g.total / L.masuk) * 100)}%` : ""}</span></div></summary>
+        <table class="t small">${g.cats.sort((a, b) => b.total - a.total).map((c) => `<tr><td>${esc(c.name)}</td><td class="r">${rp(c.total)}</td></tr>`).join("")}</table></details>`).join("")}<div class="small muted">Ketuk kelompok untuk melihat rinciannya. Persen = porsi dari uang masuk.</div>` : `<div class="muted small">Belum ada pengeluaran di periode ini. Catat lewat menu Kas → + Uang keluar.</div>`}
       <button type="button" data-act="goKas">Buka Kas</button>
     </section>`; })()}
 
@@ -906,6 +941,7 @@ function dashExport() {
   const D = dashData(), wb = XLSX.utils.book_new();
   const sheet = (name, rows, widths) => { const ws = XLSX.utils.aoa_to_sheet(rows); ws["!cols"] = widths.map((w) => ({ wch: w })); XLSX.utils.book_append_sheet(wb, ws, name); };
   sheet("Ringkasan", [["Rekap Galeri Florist", D.P.label], [], ["Omzet (Rp)", D.omzet], ["Sudah dibayar (Rp)", D.lunas], ["Belum dibayar (Rp)", D.piutang], ["Jumlah invoice", D.rows.length], ["Jumlah pelanggan", D.customers.length], ["Rata-rata per invoice (Rp)", D.rows.length ? Math.round(D.omzet / D.rows.length) : 0], [], ["Dibuat", tglID(todayISO())]], [28, 24]);
+  { const L = labaData(D.P); sheet("Laba Rugi", [["Laba rugi Galeri Florist", D.P.label], [], ["Pendapatan invoice lunas (Rp)", L.pendapatan], ["Uang masuk lain (Rp)", L.masukLain], ["Biaya usaha (Rp)", -L.biaya], [`Penyusutan papan ${DEPRECIATION_RATE * 100}% (Rp)`, -L.penyusutan], ["Laba bersih (Rp)", L.laba], ["Margin laba", Math.round(L.margin * 1000) / 10 + "%"], [], ["Prive & cicilan pinjaman (Rp)", L.prive], ["Sisa kas (Rp)", L.sisaKas], [], ["Biaya per kelompok / kategori", "Jumlah (Rp)"], ...L.groups.flatMap((g) => [[g.name, g.total], ...g.cats.map((c) => ["   " + c.name, c.total])])], [34, 18]); }
   sheet("Invoice", [["No. Invoice", "Tanggal", "Jatuh Tempo", "Pelanggan", "Total (Rp)", "Status"], ...[...D.rows].sort((a, b) => String(a.date).localeCompare(String(b.date))).map((r) => [r.number, r.date, r.due, r.customer?.name || "", Number(r.total) || 0, r.status || "Belum Lunas"])], [16, 12, 12, 28, 14, 12]);
   sheet("Produk", [["Produk", "Terjual", "Omzet (Rp)"], ...D.products.map((p) => [p.name, p.qty, p.total])], [40, 10, 16]);
   sheet("Pelanggan", [["Pelanggan", "Invoice", "Total (Rp)", "Belum dibayar (Rp)"], ...D.customers.map((c) => [c.name, c.n, c.total, c.unpaid])], [32, 10, 16, 18]);
