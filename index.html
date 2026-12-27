@@ -798,7 +798,7 @@ function dashData() {
 // Tarif penyusutan per papan keluar (% dari harga invoice). Sama dengan sel B3, D3, F3 di tab Rekap Bulanan.
 const DEPRECIATION = { papan: 0.02, styrofoam: 0.2, printing: 0.15 };
 // Mobil: sama dengan sel H3 (nilai), J3 (umur tahun), L3 (mulai) di tab Rekap Bulanan.
-const CAR = { value: 130000000, years: 8, start: "2026-10" };
+const CAR = { value: 130000000, years: 8, start: "2026-01" };
 const carPerMonth = Math.round(CAR.value / (CAR.years * 12));
 function carMonths(P) { const end = ym(todayISO()) > "2026-12" ? ym(todayISO()) : "2026-12"; let n = 0; for (let k = CAR.start, i = 0; k <= end && i < CAR.years * 12; k = ymShift(k, 1), i++) if (P.test({ date: k + "-01" })) n++; return n; }
 const depRate = (r) => { const t = (r.items || []).map((it) => it.desc).join(" ").toLowerCase(); return /st.*foam/.test(t) ? DEPRECIATION.styrofoam : /printing/.test(t) ? DEPRECIATION.printing : DEPRECIATION.papan; };
